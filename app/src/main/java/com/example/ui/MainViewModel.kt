@@ -11,7 +11,6 @@ import com.example.data.importer.ExtractionResult
 import com.example.data.importer.ParsedContactTable
 import com.example.data.importer.PhoneUtils
 import com.example.data.local.CampaignEntity
-import com.example.data.local.CampaignStatus
 import com.example.data.local.CampaignSummary
 import com.example.data.local.RecipientEntity
 import com.example.data.local.RecipientStatus
@@ -21,6 +20,8 @@ import com.example.engine.CampaignDispatchEngine
 import com.example.engine.CampaignScheduler
 import com.example.engine.DirectSmsSender
 import com.example.engine.QueueUiState
+import com.example.engine.SimCardHelper
+import com.example.engine.SimCardInfo
 import com.example.engine.SmsDispatchService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,9 +41,11 @@ data class EditorState(
     val batchSize: Int = 0,
     val batchCooldownMinutes: Int = 5,
     val scheduledStartMillis: Long? = null,
-    val useActiveWindow: Boolean = false,
-    val activeWindowStartHour: Int = 8,
-    val activeWindowEndHour: Int = 21,
+    val useRestWindow: Boolean = false,
+    val restStartMinuteOfDay: Int = 22 * 60,
+    val restEndMinuteOfDay: Int = 7 * 60,
+    val simSubscriptionId: Int? = null,
+    val simLabel: String = "",
     val draftRecipients: List<DraftRecipientInput> = emptyList(),
     val pendingImportTable: ParsedContactTable? = null,
     val isImportingFile: Boolean = false,
@@ -64,6 +67,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val queueState: StateFlow<QueueUiState> = CampaignDispatchEngine.queueState
 
+    private val _availableSimCards = MutableStateFlow<List<SimCardInfo>>(emptyList())
+    val availableSimCards: StateFlow<List<SimCardInfo>> = _availableSimCards.asStateFlow()
+
     private val _selectedReportCampaignId = MutableStateFlow<Long?>(null)
     val selectedReportCampaignId: StateFlow<Long?> = _selectedReportCampaignId.asStateFlow()
 
@@ -72,6 +78,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    init {
+        refreshSimCards()
+    }
+
+    fun refreshSimCards() {
+        _availableSimCards.value = SimCardHelper.getActiveSimCards(app)
+    }
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
@@ -89,13 +103,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasSmsPermission(): Boolean = DirectSmsSender.hasSmsPermission(app)
 
+    fun hasPhoneStatePermission(): Boolean = SimCardHelper.hasReadPhoneStatePermission(app)
+
     // --- Editor & File Import ---
 
     fun startNewCampaignEditor() {
+        refreshSimCards()
         _editorState.value = EditorState()
     }
 
     fun openCampaignEditor(campaign: CampaignEntity) {
+        refreshSimCards()
+        val hasRest = campaign.restStartMinuteOfDay != null && campaign.restEndMinuteOfDay != null
         _editorState.value = EditorState(
             editingCampaignId = campaign.id,
             title = campaign.title,
@@ -104,9 +123,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             batchSize = campaign.batchSize,
             batchCooldownMinutes = campaign.batchCooldownMinutes,
             scheduledStartMillis = campaign.scheduledStartMillis,
-            useActiveWindow = !(campaign.activeWindowStartHour == 0 && campaign.activeWindowEndHour == 24),
-            activeWindowStartHour = campaign.activeWindowStartHour,
-            activeWindowEndHour = campaign.activeWindowEndHour,
+            useRestWindow = hasRest,
+            restStartMinuteOfDay = campaign.restStartMinuteOfDay ?: (22 * 60),
+            restEndMinuteOfDay = campaign.restEndMinuteOfDay ?: (7 * 60),
+            simSubscriptionId = campaign.simSubscriptionId,
+            simLabel = campaign.simLabel,
         )
     }
 
@@ -118,15 +139,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _editorState.update { it.copy(messageTemplate = msg, errorMessage = null) }
     }
 
+    fun updateEditorSim(subscriptionId: Int?, label: String) {
+        _editorState.update { it.copy(simSubscriptionId = subscriptionId, simLabel = label) }
+    }
+
     fun updateEditorSchedule(
         intervalSeconds: Int? = null,
         batchSize: Int? = null,
         batchCooldownMinutes: Int? = null,
         scheduledStartMillis: Long? = _editorState.value.scheduledStartMillis,
         clearScheduleTime: Boolean = false,
-        useActiveWindow: Boolean? = null,
-        activeWindowStartHour: Int? = null,
-        activeWindowEndHour: Int? = null,
+        useRestWindow: Boolean? = null,
+        restStartMinuteOfDay: Int? = null,
+        restEndMinuteOfDay: Int? = null,
     ) {
         _editorState.update { current ->
             current.copy(
@@ -134,9 +159,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 batchSize = batchSize ?: current.batchSize,
                 batchCooldownMinutes = batchCooldownMinutes ?: current.batchCooldownMinutes,
                 scheduledStartMillis = if (clearScheduleTime) null else scheduledStartMillis,
-                useActiveWindow = useActiveWindow ?: current.useActiveWindow,
-                activeWindowStartHour = activeWindowStartHour ?: current.activeWindowStartHour,
-                activeWindowEndHour = activeWindowEndHour ?: current.activeWindowEndHour,
+                useRestWindow = useRestWindow ?: current.useRestWindow,
+                restStartMinuteOfDay = restStartMinuteOfDay ?: current.restStartMinuteOfDay,
+                restEndMinuteOfDay = restEndMinuteOfDay ?: current.restEndMinuteOfDay,
             )
         }
     }
@@ -267,8 +292,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val windowStart = if (state.useActiveWindow) state.activeWindowStartHour else 0
-        val windowEnd = if (state.useActiveWindow) state.activeWindowEndHour else 24
+        val restStart = if (state.useRestWindow) state.restStartMinuteOfDay else null
+        val restEnd = if (state.useRestWindow) state.restEndMinuteOfDay else null
 
         viewModelScope.launch {
             val editingId = state.editingCampaignId
@@ -281,9 +306,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     batchSize = state.batchSize,
                     batchCooldownMinutes = state.batchCooldownMinutes,
                     scheduledStartMillis = state.scheduledStartMillis,
-                    activeWindowStartHour = windowStart,
-                    activeWindowEndHour = windowEnd,
+                    restStartMinuteOfDay = restStart,
+                    restEndMinuteOfDay = restEnd,
+                    simSubscriptionId = state.simSubscriptionId,
+                    simLabel = state.simLabel,
                 )
+                CampaignDispatchEngine.notifyLiveConfigUpdated(editingId)
                 if (state.scheduledStartMillis != null && state.scheduledStartMillis > System.currentTimeMillis()) {
                     CampaignScheduler.scheduleCampaignStart(app, editingId, state.scheduledStartMillis)
                 } else {
@@ -302,8 +330,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     batchSize = state.batchSize,
                     batchCooldownMinutes = state.batchCooldownMinutes,
                     scheduledStartMillis = state.scheduledStartMillis,
-                    activeWindowStartHour = windowStart,
-                    activeWindowEndHour = windowEnd,
+                    restStartMinuteOfDay = restStart,
+                    restEndMinuteOfDay = restEnd,
+                    simSubscriptionId = state.simSubscriptionId,
+                    simLabel = state.simLabel,
                     recipients = state.draftRecipients,
                     startImmediately = canStartNow,
                 )
@@ -317,6 +347,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 onSaved(newId, canStartNow)
             }
+        }
+    }
+
+    fun updateLiveDispatchSettings(
+        campaignId: Long,
+        intervalSeconds: Int,
+        batchSize: Int,
+        batchCooldownMinutes: Int,
+        restStartMinuteOfDay: Int?,
+        restEndMinuteOfDay: Int?,
+        simSubscriptionId: Int?,
+        simLabel: String,
+    ) {
+        viewModelScope.launch {
+            repository.updateLiveDispatchSettings(
+                campaignId = campaignId,
+                intervalSeconds = intervalSeconds,
+                batchSize = batchSize,
+                batchCooldownMinutes = batchCooldownMinutes,
+                restStartMinuteOfDay = restStartMinuteOfDay,
+                restEndMinuteOfDay = restEndMinuteOfDay,
+                simSubscriptionId = simSubscriptionId,
+                simLabel = simLabel,
+            )
+            CampaignDispatchEngine.notifyLiveConfigUpdated(campaignId)
+            _snackbarMessage.value = "تنظیمات ارسال فوراً اعمال شد."
         }
     }
 

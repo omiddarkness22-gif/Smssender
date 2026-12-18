@@ -4,4 +4,6 @@
     <string name="notification_channel_schedule_desc">اعلان‌های شروع و اتمام صف ارسال پیامک</string>
     <string name="notification_channel_dispatch">ارسال خودکار در پس‌زمینه</string>
     <string name="notification_channel_dispatch_desc">نمایش پیشرفت لحظه‌ای ارسال خودکار پیامک‌ها در پس‌زمینه</string>
+    <string name="notification_channel_incoming_sms">پیامک‌های دریافتی</string>
+    <string name="notification_channel_incoming_sms_desc">اعلان پیامک‌های دریافتی در زمانی که پیام‌بان برنامه پیش‌فرض پیامک است</string>
 </resources>

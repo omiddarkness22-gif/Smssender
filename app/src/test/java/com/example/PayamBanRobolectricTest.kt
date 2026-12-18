@@ -10,9 +10,11 @@ import com.example.data.local.CampaignStatus
 import com.example.data.local.RecipientStatus
 import com.example.data.repository.CampaignRepository
 import com.example.data.repository.DraftRecipientInput
+import com.example.engine.CampaignDispatchEngine
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -56,8 +58,10 @@ class PayamBanRobolectricTest {
             batchSize = 0,
             batchCooldownMinutes = 5,
             scheduledStartMillis = null,
-            activeWindowStartHour = 0,
-            activeWindowEndHour = 24,
+            restStartMinuteOfDay = null,
+            restEndMinuteOfDay = null,
+            simSubscriptionId = 2,
+            simLabel = "سیم‌کارت ۲",
             recipients = listOf(
                 DraftRecipientInput("09121111111", "09121111111", "نفر اول"),
                 DraftRecipientInput("09122222222", "09122222222", "نفر دوم"),
@@ -78,6 +82,69 @@ class PayamBanRobolectricTest {
         val nextAfterResume = repository.getNextPendingRecipient(campaignId)
         assertNotNull(nextAfterResume)
         assertEquals("09122222222", nextAfterResume!!.phoneNumber)
+    }
+
+    @Test
+    fun `live dispatch settings update interval, rest window, and selected SIM`() = runTest {
+        val campaignId = repository.createCampaign(
+            title = "کمپین دو سیم",
+            messageTemplate = "متن تست",
+            intervalSeconds = 30,
+            batchSize = 10,
+            batchCooldownMinutes = 5,
+            scheduledStartMillis = null,
+            restStartMinuteOfDay = null,
+            restEndMinuteOfDay = null,
+            simSubscriptionId = null,
+            simLabel = "پیش‌فرض",
+            recipients = listOf(DraftRecipientInput("09120000000", "09120000000", "تست")),
+            startImmediately = false,
+        )
+
+        repository.updateLiveDispatchSettings(
+            campaignId = campaignId,
+            intervalSeconds = 95,
+            batchSize = 25,
+            batchCooldownMinutes = 12,
+            restStartMinuteOfDay = 13 * 60 + 30,
+            restEndMinuteOfDay = 16 * 60 + 15,
+            simSubscriptionId = 7,
+            simLabel = "سیم‌کارت ۲ - ایرانسل",
+        )
+
+        val updated = repository.getCampaign(campaignId)
+        assertNotNull(updated)
+        assertEquals(95, updated!!.intervalSeconds)
+        assertEquals(25, updated.batchSize)
+        assertEquals(12, updated.batchCooldownMinutes)
+        assertEquals(13 * 60 + 30, updated.restStartMinuteOfDay)
+        assertEquals(16 * 60 + 15, updated.restEndMinuteOfDay)
+        assertEquals(7, updated.simSubscriptionId)
+        assertEquals("سیم‌کارت ۲ - ایرانسل", updated.simLabel)
+    }
+
+    @Test
+    fun `manual rest window supports both same-day and overnight ranges`() {
+        // Same-day range: 13:30 (810) to 15:15 (915)
+        assertFalse(CampaignDispatchEngine.isMinuteInRestRange(13 * 60 + 29, 13 * 60 + 30, 15 * 60 + 15))
+        assertTrue(CampaignDispatchEngine.isMinuteInRestRange(13 * 60 + 30, 13 * 60 + 30, 15 * 60 + 15))
+        assertTrue(CampaignDispatchEngine.isMinuteInRestRange(14 * 60 + 45, 13 * 60 + 30, 15 * 60 + 15))
+        assertFalse(CampaignDispatchEngine.isMinuteInRestRange(15 * 60 + 15, 13 * 60 + 30, 15 * 60 + 15))
+
+        // Overnight range: 22:30 (1350) to 07:00 (420)
+        assertFalse(CampaignDispatchEngine.isMinuteInRestRange(22 * 60 + 29, 22 * 60 + 30, 7 * 60))
+        assertTrue(CampaignDispatchEngine.isMinuteInRestRange(22 * 60 + 30, 22 * 60 + 30, 7 * 60))
+        assertTrue(CampaignDispatchEngine.isMinuteInRestRange(2 * 60 + 15, 22 * 60 + 30, 7 * 60))
+        assertFalse(CampaignDispatchEngine.isMinuteInRestRange(7 * 60, 22 * 60 + 30, 7 * 60))
+    }
+
+    @Test
+    fun `default sms role helper safely checks status and builds valid switch intent`() {
+        assertFalse(com.example.engine.DefaultSmsRoleHelper.isDefaultSmsApp(context))
+        val requestIntent = com.example.engine.DefaultSmsRoleHelper.createRequestDefaultSmsIntent(context)
+        assertNotNull(requestIntent)
+        val settingsIntent = com.example.engine.DefaultSmsRoleHelper.createDefaultAppsSettingsIntent()
+        assertNotNull(settingsIntent.action)
     }
 
     @Test

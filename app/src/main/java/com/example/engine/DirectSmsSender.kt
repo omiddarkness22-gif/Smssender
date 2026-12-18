@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Telephony
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -36,14 +37,15 @@ object DirectSmsSender {
         context: Context,
         phoneNumber: String,
         messageBody: String,
+        subscriptionId: Int? = null,
         timeoutMillis: Long = 25_000L,
     ): DirectSmsResult {
         if (!hasSmsPermission(context)) {
             return DirectSmsResult.PermissionDenied
         }
 
-        val smsManager = resolveSmsManager(context)
-            ?: return DirectSmsResult.Failed("سرویس پیامک در این دستگاه در دسترس نیست.")
+        val smsManager = resolveSmsManager(context, subscriptionId)
+            ?: return DirectSmsResult.Failed("سرویس پیامک برای سیم‌کارت انتخاب‌شده در دسترس نیست.")
 
         val parts = runCatching { smsManager.divideMessage(messageBody) }.getOrNull()
         if (parts.isNullOrEmpty()) {
@@ -99,6 +101,7 @@ object DirectSmsSender {
                 sentIntents.add(pendingIntent)
             }
 
+            val sendStartedAtMillis = System.currentTimeMillis()
             if (totalParts == 1) {
                 smsManager.sendTextMessage(phoneNumber, null, parts[0], sentIntents[0], null)
             } else {
@@ -107,6 +110,9 @@ object DirectSmsSender {
 
             val result = withTimeoutOrNull(timeoutMillis) {
                 deferredResult.await()
+            }
+            if (DefaultSmsRoleHelper.isDefaultSmsApp(context)) {
+                cleanupSentEntryIfInserted(context, messageBody, sendStartedAtMillis)
             }
             return result ?: DirectSmsResult.Failed("پاسخ وضعیت ارسال از شبکه مخابراتی دریافت نشد.")
         } catch (_: SecurityException) {
@@ -120,7 +126,33 @@ object DirectSmsSender {
         }
     }
 
-    private fun resolveSmsManager(context: Context): SmsManager? {
+    private fun cleanupSentEntryIfInserted(
+        context: Context,
+        messageBody: String,
+        sendStartedAtMillis: Long,
+    ) {
+        runCatching {
+            val minTimestamp = (sendStartedAtMillis - 5_000L).toString()
+            val selection = "${Telephony.Sms.BODY} = ? AND ${Telephony.Sms.DATE} >= ? AND " +
+                "${Telephony.Sms.TYPE} IN (${Telephony.Sms.MESSAGE_TYPE_SENT}, ${Telephony.Sms.MESSAGE_TYPE_OUTBOX})"
+            context.contentResolver.delete(
+                Telephony.Sms.CONTENT_URI,
+                selection,
+                arrayOf(messageBody, minTimestamp),
+            )
+        }
+    }
+
+    private fun resolveSmsManager(context: Context, subscriptionId: Int?): SmsManager? {
+        if (subscriptionId != null && subscriptionId > 0) {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)?.createForSubscriptionId(subscriptionId)
+                    ?: @Suppress("DEPRECATION") SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
+            }
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(SmsManager::class.java)
                 ?: @Suppress("DEPRECATION") SmsManager.getDefault()

@@ -67,9 +67,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.importer.PhoneUtils
+import com.example.engine.DefaultSmsRoleHelper
 import com.example.engine.DirectSmsSender
 import com.example.engine.QueuePhase
 import com.example.engine.ScheduledCampaignWorker
+import com.example.engine.SimCardHelper
 import com.example.ui.MainViewModel
 import com.example.ui.screens.CampaignsScreen
 import com.example.ui.screens.CreateCampaignScreen
@@ -132,6 +134,7 @@ fun PayamBanRootApp(
     val summaries by viewModel.campaignSummaries.collectAsStateWithLifecycle()
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val editorState by viewModel.editorState.collectAsStateWithLifecycle()
+    val availableSimCards by viewModel.availableSimCards.collectAsStateWithLifecycle()
     val selectedReportId by viewModel.selectedReportCampaignId.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -139,29 +142,73 @@ fun PayamBanRootApp(
     var isEditingOrCreating by remember { mutableStateOf(false) }
 
     var hasSmsPermission by remember { mutableStateOf(DirectSmsSender.hasSmsPermission(context)) }
+    var hasPhonePermission by remember { mutableStateOf(SimCardHelper.hasReadPhoneStatePermission(context)) }
+    var isDefaultSmsApp by remember { mutableStateOf(DefaultSmsRoleHelper.isDefaultSmsApp(context)) }
     var pendingStartAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showPermissionDeniedDialog by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val defaultSmsRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        isDefaultSmsApp = DefaultSmsRoleHelper.isDefaultSmsApp(context)
+        hasSmsPermission = DirectSmsSender.hasSmsPermission(context)
+    }
+
+    fun requestDefaultSmsRole() {
+        runCatching {
+            defaultSmsRoleLauncher.launch(DefaultSmsRoleHelper.createRequestDefaultSmsIntent(context))
+        }.onFailure {
+            runCatching {
+                context.startActivity(DefaultSmsRoleHelper.createDefaultAppsSettingsIntent())
+            }
+        }
+    }
+
+    fun openDefaultAppsSettings() {
+        runCatching {
+            context.startActivity(DefaultSmsRoleHelper.createDefaultAppsSettingsIntent())
+        }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         val smsGranted = results[Manifest.permission.SEND_SMS] ?: DirectSmsSender.hasSmsPermission(context)
+        val phoneGranted = results[Manifest.permission.READ_PHONE_STATE] ?: SimCardHelper.hasReadPhoneStatePermission(context)
         hasSmsPermission = smsGranted
+        hasPhonePermission = phoneGranted
+        if (phoneGranted) {
+            viewModel.refreshSimCards()
+        }
         val action = pendingStartAction
         pendingStartAction = null
         if (smsGranted) {
             action?.invoke()
-        } else {
+        } else if (results.containsKey(Manifest.permission.SEND_SMS)) {
             showPermissionDeniedDialog = true
         }
+    }
+
+    val phonePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasPhonePermission = granted || SimCardHelper.hasReadPhoneStatePermission(context)
+        viewModel.refreshSimCards()
     }
 
     fun requestPermissionsThen(onGranted: () -> Unit) {
         val missing = mutableListOf<String>()
         if (!DirectSmsSender.hasSmsPermission(context)) {
             missing += Manifest.permission.SEND_SMS
+        }
+        if (!SimCardHelper.hasReadPhoneStatePermission(context)) {
+            missing += Manifest.permission.READ_PHONE_STATE
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val notifGranted = ContextCompat.checkSelfPermission(
@@ -174,7 +221,12 @@ fun PayamBanRootApp(
         }
         if (missing.isEmpty() || DirectSmsSender.hasSmsPermission(context)) {
             hasSmsPermission = true
-            onGranted()
+            if (missing.isNotEmpty()) {
+                pendingStartAction = onGranted
+                permissionLauncher.launch(missing.toTypedArray())
+            } else {
+                onGranted()
+            }
         } else {
             pendingStartAction = onGranted
             permissionLauncher.launch(missing.toTypedArray())
@@ -185,6 +237,9 @@ fun PayamBanRootApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasSmsPermission = DirectSmsSender.hasSmsPermission(context)
+                hasPhonePermission = SimCardHelper.hasReadPhoneStatePermission(context)
+                isDefaultSmsApp = DefaultSmsRoleHelper.isDefaultSmsApp(context)
+                viewModel.refreshSimCards()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -264,19 +319,23 @@ fun PayamBanRootApp(
     if (isEditingOrCreating) {
         CreateCampaignScreen(
             editorState = editorState,
+            availableSimCards = availableSimCards,
+            hasPhonePermission = hasPhonePermission,
+            onRequestPhonePermission = { phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE) },
             onBack = { isEditingOrCreating = false },
             onTitleChange = viewModel::updateEditorTitle,
             onMessageChange = viewModel::updateEditorMessage,
-            onUpdateSchedule = { interval, batch, cooldown, schedMillis, clearSched, useWin, winStart, winEnd ->
+            onSelectSim = viewModel::updateEditorSim,
+            onUpdateSchedule = { interval, batch, cooldown, schedMillis, clearSched, useRest, restStart, restEnd ->
                 viewModel.updateEditorSchedule(
                     intervalSeconds = interval,
                     batchSize = batch,
                     batchCooldownMinutes = cooldown,
                     scheduledStartMillis = schedMillis,
                     clearScheduleTime = clearSched,
-                    useActiveWindow = useWin,
-                    activeWindowStartHour = winStart,
-                    activeWindowEndHour = winEnd,
+                    useRestWindow = useRest,
+                    restStartMinuteOfDay = restStart,
+                    restEndMinuteOfDay = restEnd,
                 )
             },
             onImportFileUri = viewModel::importFileFromUri,
@@ -405,6 +464,9 @@ fun PayamBanRootApp(
                         MainTab.CAMPAIGNS -> {
                             CampaignsScreen(
                                 summaries = summaries,
+                                isDefaultSmsApp = isDefaultSmsApp,
+                                onRequestDefaultSmsApp = ::requestDefaultSmsRole,
+                                onOpenDefaultAppsSettings = ::openDefaultAppsSettings,
                                 onCreateNew = {
                                     viewModel.startNewCampaignEditor()
                                     isEditingOrCreating = true
@@ -438,8 +500,17 @@ fun PayamBanRootApp(
                                 activeSummary = activeQueueSummary,
                                 recipients = activeQueueRecipients,
                                 allSummaries = summaries,
+                                availableSimCards = availableSimCards,
                                 hasSmsPermission = hasSmsPermission,
+                                hasPhonePermission = hasPhonePermission,
+                                isDefaultSmsApp = isDefaultSmsApp,
                                 onRequestSmsPermission = { requestPermissionsThen {} },
+                                onRequestPhonePermission = {
+                                    phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                                },
+                                onRequestDefaultSmsApp = ::requestDefaultSmsRole,
+                                onOpenDefaultAppsSettings = ::openDefaultAppsSettings,
+                                onUpdateLiveSettings = viewModel::updateLiveDispatchSettings,
                                 onStartOrResume = { id, ignoreWindow ->
                                     requestPermissionsThen {
                                         viewModel.startOrResumeQueue(id, ignoreWindow)

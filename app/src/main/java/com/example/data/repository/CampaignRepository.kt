@@ -43,8 +43,10 @@ class CampaignRepository(private val dao: CampaignDao) {
         batchSize: Int,
         batchCooldownMinutes: Int,
         scheduledStartMillis: Long?,
-        activeWindowStartHour: Int,
-        activeWindowEndHour: Int,
+        restStartMinuteOfDay: Int?,
+        restEndMinuteOfDay: Int?,
+        simSubscriptionId: Int?,
+        simLabel: String,
         recipients: List<DraftRecipientInput>,
         startImmediately: Boolean,
     ): Long {
@@ -58,12 +60,14 @@ class CampaignRepository(private val dao: CampaignDao) {
         val campaign = CampaignEntity(
             title = title.trim(),
             messageTemplate = messageTemplate,
-            intervalSeconds = intervalSeconds.coerceIn(3, 3600),
+            intervalSeconds = intervalSeconds.coerceIn(1, 86_400),
             batchSize = batchSize.coerceAtLeast(0),
-            batchCooldownMinutes = batchCooldownMinutes.coerceIn(1, 180),
+            batchCooldownMinutes = batchCooldownMinutes.coerceIn(1, 1_440),
             scheduledStartMillis = scheduledStartMillis,
-            activeWindowStartHour = activeWindowStartHour.coerceIn(0, 23),
-            activeWindowEndHour = activeWindowEndHour.coerceIn(1, 24),
+            restStartMinuteOfDay = restStartMinuteOfDay,
+            restEndMinuteOfDay = restEndMinuteOfDay,
+            simSubscriptionId = simSubscriptionId,
+            simLabel = simLabel,
             status = initialStatus,
             lastProcessedIndex = 0,
             createdAtMillis = now,
@@ -93,8 +97,10 @@ class CampaignRepository(private val dao: CampaignDao) {
         batchSize: Int,
         batchCooldownMinutes: Int,
         scheduledStartMillis: Long?,
-        activeWindowStartHour: Int,
-        activeWindowEndHour: Int,
+        restStartMinuteOfDay: Int?,
+        restEndMinuteOfDay: Int?,
+        simSubscriptionId: Int?,
+        simLabel: String,
     ) {
         val existing = dao.getCampaignById(campaignId) ?: return
         val now = System.currentTimeMillis()
@@ -112,14 +118,41 @@ class CampaignRepository(private val dao: CampaignDao) {
             existing.copy(
                 title = title.trim(),
                 messageTemplate = messageTemplate,
-                intervalSeconds = intervalSeconds.coerceIn(3, 3600),
+                intervalSeconds = intervalSeconds.coerceIn(1, 86_400),
                 batchSize = batchSize.coerceAtLeast(0),
-                batchCooldownMinutes = batchCooldownMinutes.coerceIn(1, 180),
+                batchCooldownMinutes = batchCooldownMinutes.coerceIn(1, 1_440),
                 scheduledStartMillis = scheduledStartMillis,
-                activeWindowStartHour = activeWindowStartHour.coerceIn(0, 23),
-                activeWindowEndHour = activeWindowEndHour.coerceIn(1, 24),
+                restStartMinuteOfDay = restStartMinuteOfDay,
+                restEndMinuteOfDay = restEndMinuteOfDay,
+                simSubscriptionId = simSubscriptionId,
+                simLabel = simLabel,
                 status = nextStatus,
                 updatedAtMillis = now,
+            ),
+        )
+    }
+
+    suspend fun updateLiveDispatchSettings(
+        campaignId: Long,
+        intervalSeconds: Int,
+        batchSize: Int,
+        batchCooldownMinutes: Int,
+        restStartMinuteOfDay: Int?,
+        restEndMinuteOfDay: Int?,
+        simSubscriptionId: Int?,
+        simLabel: String,
+    ) {
+        val existing = dao.getCampaignById(campaignId) ?: return
+        dao.updateCampaign(
+            existing.copy(
+                intervalSeconds = intervalSeconds.coerceIn(1, 86_400),
+                batchSize = batchSize.coerceAtLeast(0),
+                batchCooldownMinutes = batchCooldownMinutes.coerceIn(1, 1_440),
+                restStartMinuteOfDay = restStartMinuteOfDay,
+                restEndMinuteOfDay = restEndMinuteOfDay,
+                simSubscriptionId = simSubscriptionId,
+                simLabel = simLabel,
+                updatedAtMillis = System.currentTimeMillis(),
             ),
         )
     }

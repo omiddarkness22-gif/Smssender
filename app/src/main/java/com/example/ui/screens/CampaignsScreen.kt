@@ -66,6 +66,7 @@ import com.example.data.importer.PhoneUtils
 import com.example.data.local.CampaignStatus
 import com.example.data.local.CampaignSummary
 import com.example.ui.components.CampaignStatusBadge
+import com.example.ui.components.HiddenHistoryModeCard
 import com.example.ui.components.formatDurationSeconds
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.LocalStatusColors
@@ -73,6 +74,9 @@ import com.example.ui.theme.LocalStatusColors
 @Composable
 fun CampaignsScreen(
     summaries: List<CampaignSummary>,
+    isDefaultSmsApp: Boolean,
+    onRequestDefaultSmsApp: () -> Unit,
+    onOpenDefaultAppsSettings: () -> Unit,
     onCreateNew: () -> Unit,
     onResumeOrStart: (Long) -> Unit,
     onPause: () -> Unit,
@@ -109,6 +113,14 @@ fun CampaignsScreen(
                     totalPending = totalPendingAll,
                     activeCount = activeOrPaused,
                     onCreateNew = onCreateNew,
+                )
+            }
+
+            item {
+                HiddenHistoryModeCard(
+                    isDefaultSmsApp = isDefaultSmsApp,
+                    onRequestDefaultSmsApp = onRequestDefaultSmsApp,
+                    onOpenDefaultAppsSettings = onOpenDefaultAppsSettings,
                 )
             }
 
@@ -563,9 +575,11 @@ private fun CampaignSummaryCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "فاصله: ${formatDurationSeconds(campaign.intervalSeconds)}",
+                        text = "فاصله: ${formatDurationSeconds(campaign.intervalSeconds)} • ${campaign.simLabel.ifBlank { "پیش‌فرض" }}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (campaign.scheduledStartMillis != null && campaign.status == CampaignStatus.SCHEDULED) {

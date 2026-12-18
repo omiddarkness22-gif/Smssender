@@ -17,9 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class QueuePhase {
     IDLE,
@@ -58,6 +58,7 @@ object CampaignDispatchEngine {
     val queueState: StateFlow<QueueUiState> = _queueState.asStateFlow()
 
     private var dispatchJob: Job? = null
+    private val configReloadRequested = AtomicBoolean(false)
 
     fun init(context: Context, repo: CampaignRepository) {
         appContext = context.applicationContext
@@ -160,6 +161,12 @@ object CampaignDispatchEngine {
         _queueState.update { it.copy(skipWaitSignal = true, ignoreTimeWindowOnce = true) }
     }
 
+    fun notifyLiveConfigUpdated(campaignId: Long) {
+        if (_queueState.value.activeCampaignId == campaignId) {
+            configReloadRequested.set(true)
+        }
+    }
+
     fun clearIfCampaignResetOrDeleted(campaignId: Long) {
         if (_queueState.value.activeCampaignId == campaignId) {
             dispatchJob?.cancel()
@@ -176,6 +183,7 @@ object CampaignDispatchEngine {
             var dispatchedInBatch = 0
 
             while (coroutineContextIsActive()) {
+                configReloadRequested.set(false)
                 campaign = repository.getCampaign(campaignId) ?: break
                 if (campaign.status != CampaignStatus.RUNNING) break
 
@@ -205,8 +213,9 @@ object CampaignDispatchEngine {
                     break
                 }
 
-                // Wait if outside active hours window
-                if (!ignoreWindow && !isWithinActiveWindow(campaign.activeWindowStartHour, campaign.activeWindowEndHour)) {
+                // Wait if currently inside the manual daily rest window
+                if (!ignoreWindow && isInRestWindow(campaign)) {
+                    val restDesc = formatRestWindowDescription(campaign)
                     _queueState.update {
                         it.copy(
                             activeCampaignId = campaignId,
@@ -218,16 +227,17 @@ object CampaignDispatchEngine {
                             sentInCampaign = sentCount,
                             failedInCampaign = failedCount,
                             skipWaitSignal = false,
-                            statusBanner = "خارج از بازه مجاز (${PhoneUtils.formatPersianDigits(campaign.activeWindowStartHour)}:00 تا ${PhoneUtils.formatPersianDigits(campaign.activeWindowEndHour)}:00) — ارسال خودکار با شروع بازه ادامه می‌یابد.",
+                            statusBanner = "$restDesc — ارسال خودکار با پایان زمان استراحت ادامه می‌یابد.",
                         )
                     }
                     var waitTick = 0
-                    while (waitTick < 30 && coroutineContextIsActive()) {
+                    while (waitTick < 15 && coroutineContextIsActive()) {
                         if (_queueState.value.skipWaitSignal) {
                             ignoreWindow = true
                             _queueState.update { it.copy(skipWaitSignal = false, ignoreTimeWindowOnce = true) }
                             break
                         }
+                        if (configReloadRequested.get()) break
                         delay(1000L)
                         waitTick++
                     }
@@ -251,14 +261,15 @@ object CampaignDispatchEngine {
                             failedInCampaign = failedCount,
                             dispatchedInBatch = dispatchedInBatch,
                             skipWaitSignal = false,
-                            statusBanner = "استراحت بین دسته‌ها (${PhoneUtils.formatPersianDigits(campaign.batchCooldownMinutes)} دقیقه)",
+                            statusBanner = "استراحت دوره‌ای (${PhoneUtils.formatPersianDigits(campaign.batchCooldownMinutes)} دقیقه)",
                         )
                     }
-                    runInterruptibleCountdown(cooldownSeconds)
+                    val completedCleanly = runInterruptibleCountdown(cooldownSeconds)
+                    if (!completedCleanly && configReloadRequested.get()) continue
                     dispatchedInBatch = 0
                 }
 
-                // Interval countdown (first item of a session uses max 2s so user gets instant feedback)
+                // Interval countdown (uses exact configured intervalSeconds, or max 2s only for very first item)
                 val intervalSec = if (dispatchedInBatch == 0 && processedCount == 0) {
                     minOf(campaign.intervalSeconds, 2)
                 } else {
@@ -282,13 +293,15 @@ object CampaignDispatchEngine {
                         statusBanner = null,
                     )
                 }
-                runInterruptibleCountdown(intervalSec)
+                val finishedCountdown = runInterruptibleCountdown(intervalSec)
+                if (!finishedCountdown && configReloadRequested.get()) {
+                    continue
+                }
 
-                // Re-check campaign status before actually sending
                 val freshCampaign = repository.getCampaign(campaignId) ?: break
                 if (freshCampaign.status != CampaignStatus.RUNNING) break
+                if (!ignoreWindow && isInRestWindow(freshCampaign)) continue
 
-                // Send SMS automatically in background via SmsManager
                 _queueState.update {
                     it.copy(
                         phase = QueuePhase.SENDING,
@@ -303,7 +316,14 @@ object CampaignDispatchEngine {
                     phoneNumber = nextRecipient.phoneNumber,
                 )
 
-                when (val result = DirectSmsSender.sendSmsAndAwaitResult(appContext, nextRecipient.phoneNumber, body)) {
+                when (
+                    val result = DirectSmsSender.sendSmsAndAwaitResult(
+                        context = appContext,
+                        phoneNumber = nextRecipient.phoneNumber,
+                        messageBody = body,
+                        subscriptionId = freshCampaign.simSubscriptionId,
+                    )
+                ) {
                     is DirectSmsResult.Sent -> {
                         repository.markRecipientOutcome(nextRecipient, RecipientStatus.SENT)
                         dispatchedInBatch++
@@ -328,29 +348,69 @@ object CampaignDispatchEngine {
         }
     }
 
-    private suspend fun runInterruptibleCountdown(seconds: Int) {
+    /**
+     * Returns true if countdown finished or skipWaitSignal fired;
+     * returns false if interrupted by configReloadRequested.
+     */
+    private suspend fun runInterruptibleCountdown(seconds: Int): Boolean {
         var remaining = seconds
         while (remaining > 0 && coroutineContextIsActive()) {
             if (_queueState.value.skipWaitSignal) {
                 _queueState.update { it.copy(skipWaitSignal = false, countdownSeconds = 0) }
-                return
+                return true
+            }
+            if (configReloadRequested.get()) {
+                return false
             }
             _queueState.update { it.copy(countdownSeconds = remaining) }
             delay(1000L)
             remaining--
         }
         _queueState.update { it.copy(countdownSeconds = 0) }
+        return true
     }
 
     private fun coroutineContextIsActive(): Boolean = dispatchJob?.isActive == true
 
-    private fun isWithinActiveWindow(startHour: Int, endHour: Int): Boolean {
-        if (startHour == 0 && endHour == 24) return true
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return if (startHour <= endHour) {
-            hour in startHour until endHour
+    fun isMinuteInRestRange(currentMinute: Int, startMinute: Int, endMinute: Int): Boolean {
+        if (startMinute == endMinute) return false
+        return if (startMinute < endMinute) {
+            currentMinute in startMinute until endMinute
         } else {
-            hour >= startHour || hour < endHour
+            currentMinute >= startMinute || currentMinute < endMinute
         }
+    }
+
+    private fun isInRestWindow(campaign: CampaignEntity): Boolean {
+        val cal = Calendar.getInstance()
+        val nowMinute = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val restStart = campaign.restStartMinuteOfDay
+        val restEnd = campaign.restEndMinuteOfDay
+        if (restStart != null && restEnd != null) {
+            return isMinuteInRestRange(nowMinute, restStart, restEnd)
+        }
+        // Backward compatibility with v1 activeWindowStartHour..activeWindowEndHour
+        val startH = campaign.activeWindowStartHour
+        val endH = campaign.activeWindowEndHour
+        if (startH == 0 && endH == 24) return false
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val isActive = if (startH <= endH) hour in startH until endH else (hour >= startH || hour < endH)
+        return !isActive
+    }
+
+    private fun formatRestWindowDescription(campaign: CampaignEntity): String {
+        val rs = campaign.restStartMinuteOfDay
+        val re = campaign.restEndMinuteOfDay
+        return if (rs != null && re != null) {
+            "زمان استراحت دستی (${formatMinuteOfDay(rs)} تا ${formatMinuteOfDay(re)})"
+        } else {
+            "خارج از بازه مجاز (${PhoneUtils.formatPersianDigits(campaign.activeWindowStartHour)}:00 تا ${PhoneUtils.formatPersianDigits(campaign.activeWindowEndHour)}:00)"
+        }
+    }
+
+    private fun formatMinuteOfDay(minuteOfDay: Int): String {
+        val h = (minuteOfDay / 60).coerceIn(0, 23)
+        val m = (minuteOfDay % 60).coerceIn(0, 59)
+        return PhoneUtils.formatPersianDigits(String.format("%02d:%02d", h, m))
     }
 }

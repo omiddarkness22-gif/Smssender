@@ -36,13 +36,22 @@ class PayamBanApp : Application() {
             ).apply {
                 description = getString(R.string.notification_channel_dispatch_desc)
             }
+            val incomingSmsChannel = NotificationChannel(
+                CHANNEL_INCOMING_SMS_ID,
+                getString(R.string.notification_channel_incoming_sms),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = getString(R.string.notification_channel_incoming_sms_desc)
+            }
             manager.createNotificationChannel(scheduleChannel)
             manager.createNotificationChannel(dispatchChannel)
+            manager.createNotificationChannel(incomingSmsChannel)
         }
     }
 
     companion object {
         const val CHANNEL_SCHEDULE_ID = "payamban_schedule_channel"
         const val CHANNEL_DISPATCH_ID = "payamban_dispatch_channel"
+        const val CHANNEL_INCOMING_SMS_ID = "payamban_incoming_sms_channel"
     }
 }

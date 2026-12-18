@@ -27,18 +27,24 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,9 +58,13 @@ import com.example.data.local.RecipientEntity
 import com.example.data.local.RecipientStatus
 import com.example.engine.QueuePhase
 import com.example.engine.QueueUiState
+import com.example.engine.SimCardInfo
+import com.example.ui.components.HiddenHistoryModeCard
+import com.example.ui.components.LiveDispatchSettingsDialog
 import com.example.ui.components.LtrPhoneText
 import com.example.ui.components.ProgressRing
 import com.example.ui.components.formatDurationSeconds
+import com.example.ui.components.formatMinuteOfDay
 import com.example.ui.theme.LocalStatusColors
 
 @Composable
@@ -63,8 +73,24 @@ fun QueueScreen(
     activeSummary: CampaignSummary?,
     recipients: List<RecipientEntity>,
     allSummaries: List<CampaignSummary>,
+    availableSimCards: List<SimCardInfo>,
     hasSmsPermission: Boolean,
+    hasPhonePermission: Boolean,
+    isDefaultSmsApp: Boolean,
     onRequestSmsPermission: () -> Unit,
+    onRequestPhonePermission: () -> Unit,
+    onRequestDefaultSmsApp: () -> Unit,
+    onOpenDefaultAppsSettings: () -> Unit,
+    onUpdateLiveSettings: (
+        campaignId: Long,
+        intervalSeconds: Int,
+        batchSize: Int,
+        batchCooldownMinutes: Int,
+        restStartMinuteOfDay: Int?,
+        restEndMinuteOfDay: Int?,
+        simSubscriptionId: Int?,
+        simLabel: String,
+    ) -> Unit,
     onStartOrResume: (campaignId: Long, ignoreWindowOnce: Boolean) -> Unit,
     onPause: () -> Unit,
     onDispatchNow: () -> Unit,
@@ -72,6 +98,8 @@ fun QueueScreen(
     onCreateNew: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showLiveSettingsDialog by remember { mutableStateOf(false) }
+
     val upcomingPending = remember(recipients, queueState.currentRecipient) {
         recipients
             .filter { it.status == RecipientStatus.PENDING && it.id != queueState.currentRecipient?.id }
@@ -95,6 +123,14 @@ fun QueueScreen(
                 }
             }
 
+            item {
+                HiddenHistoryModeCard(
+                    isDefaultSmsApp = isDefaultSmsApp,
+                    onRequestDefaultSmsApp = onRequestDefaultSmsApp,
+                    onOpenDefaultAppsSettings = onOpenDefaultAppsSettings,
+                )
+            }
+
             if (activeSummary == null) {
                 item {
                     NoActiveQueueCard(
@@ -107,7 +143,10 @@ fun QueueScreen(
                 val campaign = activeSummary.campaign
 
                 item {
-                    QueueHeaderProgressCard(summary = activeSummary)
+                    QueueHeaderProgressCard(
+                        summary = activeSummary,
+                        onOpenLiveSettings = { showLiveSettingsDialog = true },
+                    )
                 }
 
                 item {
@@ -144,6 +183,29 @@ fun QueueScreen(
                 }
             }
         }
+    }
+
+    if (showLiveSettingsDialog && activeSummary != null) {
+        LiveDispatchSettingsDialog(
+            campaign = activeSummary.campaign,
+            availableSimCards = availableSimCards,
+            hasPhonePermission = hasPhonePermission,
+            onRequestPhonePermission = onRequestPhonePermission,
+            onDismiss = { showLiveSettingsDialog = false },
+            onSave = { interval, batch, cooldown, restStart, restEnd, simId, simLabel ->
+                onUpdateLiveSettings(
+                    activeSummary.campaign.id,
+                    interval,
+                    batch,
+                    cooldown,
+                    restStart,
+                    restEnd,
+                    simId,
+                    simLabel,
+                )
+                showLiveSettingsDialog = false
+            },
+        )
     }
 }
 
@@ -294,9 +356,14 @@ private fun NoActiveQueueCard(
 }
 
 @Composable
-private fun QueueHeaderProgressCard(summary: CampaignSummary) {
+private fun QueueHeaderProgressCard(
+    summary: CampaignSummary,
+    onOpenLiveSettings: () -> Unit,
+) {
     val statusColors = LocalStatusColors.current
-    val estimatedSeconds = summary.pendingCount * summary.campaign.intervalSeconds
+    val campaign = summary.campaign
+    val estimatedSeconds = summary.pendingCount * campaign.intervalSeconds
+    val simDisplay = campaign.simLabel.ifBlank { "سیم‌کارت پیش‌فرض" }
 
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -327,7 +394,7 @@ private fun QueueHeaderProgressCard(summary: CampaignSummary) {
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = summary.campaign.title,
+                        text = campaign.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -344,6 +411,56 @@ private fun QueueHeaderProgressCard(summary: CampaignSummary) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                    }
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(simDisplay, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            text = "فاصله: ${formatDurationSeconds(campaign.intervalSeconds)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    if (campaign.restStartMinuteOfDay != null && campaign.restEndMinuteOfDay != null) {
+                        Text(
+                            text = "استراحت روزانه: از ${formatMinuteOfDay(campaign.restStartMinuteOfDay)} تا ${formatMinuteOfDay(campaign.restEndMinuteOfDay)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = onOpenLiveSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("live_settings_button"),
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تغییر دستی فاصله، استراحت یا سیم‌کارت")
                     }
                 }
             }
@@ -483,7 +600,6 @@ private fun ActiveRecipientStageCard(
                 }
             }
 
-            // Personalized Message Preview
             val renderedMessage = remember(campaign.messageTemplate, recipient.contactName, recipient.phoneNumber) {
                 PhoneUtils.renderMessage(campaign.messageTemplate, recipient.contactName, recipient.phoneNumber)
             }
@@ -500,7 +616,6 @@ private fun ActiveRecipientStageCard(
                 )
             }
 
-            // Phase Controls
             when (phase) {
                 QueuePhase.COUNTDOWN, QueuePhase.COOLDOWN -> {
                     val total = queueState.totalCountdownSeconds.coerceAtLeast(1)
@@ -598,7 +713,7 @@ private fun ActiveRecipientStageCard(
                         ) {
                             Icon(Icons.Rounded.Schedule, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("ارسال خارج از بازه")
+                            Text("ارسال در زمان استراحت")
                         }
                         OutlinedButton(
                             onClick = onPause,

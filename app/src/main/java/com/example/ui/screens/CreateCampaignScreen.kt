@@ -10,9 +10,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -37,7 +33,6 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -50,9 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -72,30 +65,38 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.importer.PhoneUtils
+import com.example.engine.SimCardInfo
 import com.example.ui.EditorState
 import com.example.ui.components.ImportColumnMappingDialog
 import com.example.ui.components.LtrPhoneText
+import com.example.ui.components.ManualBatchRestSection
+import com.example.ui.components.ManualIntervalInputSection
+import com.example.ui.components.ManualRestWindowSection
 import com.example.ui.components.PasteNumbersDialog
+import com.example.ui.components.SimCardSelectorSection
 import com.example.ui.components.formatTimestamp
 import java.util.Calendar
-import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateCampaignScreen(
     editorState: EditorState,
+    availableSimCards: List<SimCardInfo>,
+    hasPhonePermission: Boolean,
+    onRequestPhonePermission: () -> Unit,
     onBack: () -> Unit,
     onTitleChange: (String) -> Unit,
     onMessageChange: (String) -> Unit,
+    onSelectSim: (subscriptionId: Int?, label: String) -> Unit,
     onUpdateSchedule: (
         intervalSeconds: Int?,
         batchSize: Int?,
         batchCooldownMinutes: Int?,
         scheduledStartMillis: Long?,
         clearScheduleTime: Boolean,
-        useActiveWindow: Boolean?,
-        activeWindowStartHour: Int?,
-        activeWindowEndHour: Int?,
+        useRestWindow: Boolean?,
+        restStartMinuteOfDay: Int?,
+        restEndMinuteOfDay: Int?,
     ) -> Unit,
     onImportFileUri: (android.net.Uri) -> Unit,
     onDismissImportPreview: () -> Unit,
@@ -288,7 +289,7 @@ fun CreateCampaignScreen(
                     }
                 }
 
-                // Section 2: Contacts Import (only during creation; existing campaigns manage contacts in Reports)
+                // Section 2: Contacts Import
                 if (!isEditing) {
                     ElevatedCard(shape = RoundedCornerShape(20.dp)) {
                         Column(
@@ -383,7 +384,7 @@ fun CreateCampaignScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    editorState.draftRecipients.take(6).forEachIndexed { idx, item ->
+                                    editorState.draftRecipients.take(6).forEach { item ->
                                         Surface(
                                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                             shape = RoundedCornerShape(10.dp),
@@ -432,110 +433,52 @@ fun CreateCampaignScreen(
                     }
                 }
 
-                // Section 3: Scheduling & Rate Control
+                // Section 3: Dual-SIM, Manual Interval, Manual Rest & Scheduling
                 ElevatedCard(shape = RoundedCornerShape(20.dp)) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text(
-                            text = if (isEditing) "۲. زمان‌بندی ارسال" else "۳. زمان‌بندی و کنترل سرعت",
+                            text = if (isEditing) "۲. سیم‌کارت و زمان‌بندی ارسال" else "۳. سیم‌کارت، فاصله زمانی و استراحت",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
 
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("فاصله زمانی بین هر پیامک:", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = "${PhoneUtils.formatPersianDigits(editorState.intervalSeconds)} ثانیه",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Slider(
-                                value = editorState.intervalSeconds.toFloat(),
-                                onValueChange = {
-                                    onUpdateSchedule(it.roundToInt(), null, null, editorState.scheduledStartMillis, false, null, null, null)
-                                },
-                                valueRange = 3f..120f,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf(5, 10, 20, 30, 60).forEach { sec ->
-                                    FilterChip(
-                                        selected = editorState.intervalSeconds == sec,
-                                        onClick = {
-                                            onUpdateSchedule(sec, null, null, editorState.scheduledStartMillis, false, null, null, null)
-                                        },
-                                        label = { Text("${PhoneUtils.formatPersianDigits(sec)} ثانیه") },
-                                    )
-                                }
-                            }
-                        }
+                        SimCardSelectorSection(
+                            availableSimCards = availableSimCards,
+                            hasPhonePermission = hasPhonePermission,
+                            selectedSimSubscriptionId = editorState.simSubscriptionId,
+                            onSelectSim = onSelectSim,
+                            onRequestPhonePermission = onRequestPhonePermission,
+                        )
 
-                        // Batch Cooldown
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("استراحت دوره‌ای بین دسته‌ها", style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        text = "توقف کوتاه پس از ارسال هر چند پیامک متوالی",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = editorState.batchSize > 0,
-                                    onCheckedChange = { enabled ->
-                                        onUpdateSchedule(
-                                            null,
-                                            if (enabled) 20 else 0,
-                                            null,
-                                            editorState.scheduledStartMillis,
-                                            false,
-                                            null,
-                                            null,
-                                            null,
-                                        )
-                                    },
-                                )
-                            }
-                            if (editorState.batchSize > 0) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(10, 20, 30, 50).forEach { count ->
-                                        FilterChip(
-                                            selected = editorState.batchSize == count,
-                                            onClick = {
-                                                onUpdateSchedule(null, count, null, editorState.scheduledStartMillis, false, null, null, null)
-                                            },
-                                            label = { Text("هر ${PhoneUtils.formatPersianDigits(count)} پیام") },
-                                        )
-                                    }
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(2, 5, 10, 15).forEach { mins ->
-                                        FilterChip(
-                                            selected = editorState.batchCooldownMinutes == mins,
-                                            onClick = {
-                                                onUpdateSchedule(null, null, mins, editorState.scheduledStartMillis, false, null, null, null)
-                                            },
-                                            label = { Text("${PhoneUtils.formatPersianDigits(mins)} دقیقه استراحت") },
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        ManualIntervalInputSection(
+                            intervalSeconds = editorState.intervalSeconds,
+                            onIntervalChange = { sec ->
+                                onUpdateSchedule(sec, null, null, editorState.scheduledStartMillis, false, null, null, null)
+                            },
+                        )
+
+                        ManualRestWindowSection(
+                            enabled = editorState.useRestWindow,
+                            restStartMinute = editorState.restStartMinuteOfDay,
+                            restEndMinute = editorState.restEndMinuteOfDay,
+                            onToggle = { enabled ->
+                                onUpdateSchedule(null, null, null, editorState.scheduledStartMillis, false, enabled, null, null)
+                            },
+                            onChangeRange = { s, e ->
+                                onUpdateSchedule(null, null, null, editorState.scheduledStartMillis, false, true, s, e)
+                            },
+                        )
+
+                        ManualBatchRestSection(
+                            batchSize = editorState.batchSize,
+                            batchCooldownMinutes = editorState.batchCooldownMinutes,
+                            onBatchChange = { size, mins ->
+                                onUpdateSchedule(null, size, mins, editorState.scheduledStartMillis, false, null, null, null)
+                            },
+                        )
 
                         // Future Schedule Picker
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -577,58 +520,6 @@ fun CreateCampaignScreen(
                                         )
                                     },
                                 )
-                            }
-                        }
-
-                        // Active Hours Window
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("محدودیت ساعت مجاز روزانه", style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        text = "جلوگیری از ارسال در ساعات استراحت شبانه",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = editorState.useActiveWindow,
-                                    onCheckedChange = { enabled ->
-                                        onUpdateSchedule(null, null, null, editorState.scheduledStartMillis, false, enabled, null, null)
-                                    },
-                                )
-                            }
-                            if (editorState.useActiveWindow) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.AccessTime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        text = "از ساعت ${PhoneUtils.formatPersianDigits(editorState.activeWindowStartHour)}:۰۰ تا ${PhoneUtils.formatPersianDigits(editorState.activeWindowEndHour)}:۰۰",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        8 to 21,
-                                        9 to 18,
-                                        10 to 20,
-                                    ).forEach { (startH, endH) ->
-                                        FilterChip(
-                                            selected = editorState.activeWindowStartHour == startH && editorState.activeWindowEndHour == endH,
-                                            onClick = {
-                                                onUpdateSchedule(null, null, null, editorState.scheduledStartMillis, false, true, startH, endH)
-                                            },
-                                            label = { Text("${PhoneUtils.formatPersianDigits(startH)} تا ${PhoneUtils.formatPersianDigits(endH)}") },
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
