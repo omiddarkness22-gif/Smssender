@@ -1,0 +1,6 @@
+{
+  "name": "پیام‌بان",
+  "description": "مدیریت هوشمند ارسال زمان‌بندی‌شده پیامک از روی لیست اکسل و CSV با قابلیت توقف، ادامه خودکار و گزارش‌گیری دقیق",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
